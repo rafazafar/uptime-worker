@@ -90,6 +90,12 @@ export const page = /* HTML */ `<!doctype html>
       [hidden] {
         display: none;
       }
+      #add {
+        flex-wrap: wrap;
+      }
+      #add input {
+        min-width: 155px;
+      }
     </style>
     <main>
       <header>
@@ -112,6 +118,10 @@ export const page = /* HTML */ `<!doctype html>
             type="url"
             aria-label="Site URL"
             placeholder="https://example.com"
+          /><input
+            maxlength="48"
+            placeholder="Public alias (optional)"
+            aria-label="Public alias"
           /><button>Add site</button>
         </form>
         <div id="list"></div>
@@ -151,7 +161,13 @@ export const page = /* HTML */ `<!doctype html>
       }
       function row(m) {
         const item = element("article", ""),
-          info = element("div", m.url);
+          info = element("div", "");
+        info.append(element("strong", m.alias), element("small", m.url));
+        const rename = element("button", "Rename");
+        rename.onclick = () => {
+          const alias = prompt("Public alias (leave blank to reset)", m.alias);
+          if (alias !== null) run(() => api("/" + m.id, "PATCH", { alias }));
+        };
         const state = m.paused
           ? "Paused"
           : m.up === null
@@ -181,7 +197,7 @@ export const page = /* HTML */ `<!doctype html>
           if (confirm("Remove " + m.url + "?"))
             run(() => api("/" + m.id, "DELETE"));
         };
-        item.append(info, pause, remove);
+        item.append(info, rename, pause, remove);
         return item;
       }
       async function run(action) {
@@ -209,7 +225,10 @@ export const page = /* HTML */ `<!doctype html>
       add.onsubmit = (e) => {
         e.preventDefault();
         run(async () => {
-          await api("", "POST", { url: add.elements[0].value });
+          await api("", "POST", {
+            url: add.elements[0].value,
+            alias: add.elements[1].value,
+          });
           add.reset();
         });
       };

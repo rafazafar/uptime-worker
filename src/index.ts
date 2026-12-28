@@ -1,8 +1,10 @@
+import { dashboard } from "./dashboard.ts";
 import { page } from "./page.ts";
 
 type Env = { DB: D1Database; API_KEY?: string; POLL_SECONDS?: string };
 type Target = { id: number; url: string; revision: number };
 type Monitor = Target & {
+  alias: string | null;
   paused: number;
   up: number | null;
   status: number | null;
@@ -88,6 +90,32 @@ async function health(env: Env) {
   return json({ status, up, down, stale }, status === "degraded" ? 503 : 200);
 }
 
+// Only select public fields. Never send a monitored URL to a visitor.
+async function publicStatus(env: Env) {
+  const { results } = await env.DB.prepare(
+    "SELECT COALESCE(alias,'Site '||id) AS alias,paused,up,latency_ms,checked_at FROM monitors ORDER BY id",
+  ).all<
+    Pick<Monitor, "alias" | "paused" | "up" | "latency_ms" | "checked_at">
+  >();
+  const cutoff = Date.now() - 3 * interval(env);
+  return json(
+    results.map(({ alias, paused, up, latency_ms, checked_at }) => ({
+      alias,
+      status: paused
+        ? "paused"
+        : !checked_at
+          ? "pending"
+          : checked_at < cutoff
+            ? "stale"
+            : up
+              ? "up"
+              : "down",
+      latency_ms,
+      checked_at,
+    })),
+  );
+}
+
 function normalize(value: unknown) {
   if (typeof value !== "string" || value.length > 2048) return;
   try {
@@ -126,6 +154,7 @@ async function manage(req: Request, env: Env, id?: string) {
     return json(
       results.map(({ revision, paused, up, ...rest }) => ({
         ...rest,
+        alias: rest.alias ?? "Site " + rest.id,
         paused: !!paused,
         up: up === null ? null : !!up,
       })),
@@ -143,16 +172,39 @@ async function manage(req: Request, env: Env, id?: string) {
   if (req.method !== (id ? "PATCH" : "POST"))
     return error("Method not allowed.", 405);
   const body = await req
-    .json<{ url?: unknown; paused?: unknown }>()
+    .json<{ url?: unknown; paused?: unknown; alias?: unknown }>()
     .catch(() => null);
+  const rename = body?.alias !== undefined;
+  const alias = typeof body?.alias === "string" ? body.alias.trim() : "";
+  if (
+    rename &&
+    (typeof body?.alias !== "string" ||
+      alias.length > 48 ||
+      !/^[\p{L}\p{M}\p{N} &()_'’-]*$/u.test(alias))
+  )
+    return error(
+      "Use a public name up to 48 characters without domains or links.",
+      400,
+    );
   if (id) {
-    if (typeof body?.paused !== "boolean")
-      return error("Set paused to true or false.", 400);
+    if (
+      (!rename || body?.paused !== undefined) &&
+      typeof body?.paused !== "boolean"
+    )
+      return error("Set an alias or a boolean paused value.", 400);
+    const pause =
+      typeof body?.paused === "boolean" ? Number(body.paused) : null;
     const row = await db
       .prepare(
-        `UPDATE monitors SET paused=?,revision=revision+1 WHERE id=? RETURNING id`,
+        "UPDATE monitors SET alias=CASE WHEN ? THEN ? ELSE alias END,paused=COALESCE(?,paused),revision=revision+? WHERE id=? RETURNING id",
       )
-      .bind(Number(body.paused), Number(id))
+      .bind(
+        Number(rename),
+        alias || null,
+        pause,
+        Number(pause !== null),
+        Number(id),
+      )
       .first();
     return row ? json(row) : error("Monitor not found.", 404);
   }
@@ -162,10 +214,10 @@ async function manage(req: Request, env: Env, id?: string) {
   const limit = 20;
   const row = await db
     .prepare(
-      `INSERT INTO monitors(url) SELECT ? WHERE (SELECT count(*) FROM monitors) < ?
+      `INSERT INTO monitors(url,alias) SELECT ?,? WHERE (SELECT count(*) FROM monitors) < ?
  ON CONFLICT(url) DO NOTHING RETURNING id,url`,
     )
-    .bind(url, limit)
+    .bind(url, alias || null, limit)
     .first();
   return row
     ? json(row, 201)
@@ -177,8 +229,10 @@ export default {
     const path = new URL(req.url).pathname;
     try {
       if (req.method === "GET" && path === "/health") return await health(env);
+      if (req.method === "GET" && path === "/api/status")
+        return await publicStatus(env);
       if (req.method === "GET" && (path === "/" || path === "/admin"))
-        return new Response(page, {
+        return new Response(path === "/" ? dashboard : page, {
           headers: {
             ...headers,
             "Content-Type": "text/html; charset=utf-8",

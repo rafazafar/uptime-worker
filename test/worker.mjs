@@ -45,6 +45,7 @@ test("Monitor lifecycle and public health", async (t) => {
   for (const statement of migration.trim().split(/\n\n/)) {
     await db.prepare(statement).run();
   }
+  await db.prepare(readFileSync("migrations/0003_aliases.sql", "utf8")).run();
   const history = async () =>
     (await db.prepare("SELECT * FROM outages ORDER BY id").all()).results;
   const [seed] = await history();
@@ -88,7 +89,35 @@ test("Monitor lifecycle and public health", async (t) => {
   assert.equal((await request(path, "POST", site)).status, 201);
   assert.equal((await request(path, "POST", site)).status, 409);
   assert.equal((await health(503, "degraded")).stale, 1);
+  const feed = async () =>
+    (await request("/api/status", "GET", undefined, "")).json();
+  const [monitor] = await (await request(path)).json();
+  const route = path + "/" + monitor.id;
+  assert.deepEqual(await feed(), [
+    {
+      alias: "Site " + monitor.id,
+      status: "pending",
+      latency_ms: null,
+      checked_at: null,
+    },
+  ]);
+  assert.equal(
+    (await request(route, "PATCH", { alias: "example.org" })).status,
+    400,
+  );
+  assert.equal(
+    (await request(route, "PATCH", { alias: "Primary" }, "bad")).status,
+    401,
+  );
+  assert.equal(
+    (await request(route, "PATCH", { alias: "Primary" })).status,
+    200,
+  );
+  assert.equal((await feed())[0].alias, "Primary");
+  assert.ok(!JSON.stringify(await feed()).includes("example.org"));
+  assert.ok(!(await (await request("/")).text()).includes("example.org"));
   await worker.scheduled();
+  assert.equal((await feed())[0].status, "up");
   assert.equal(hits, process.env.TEST_INTERVAL === "30" ? 2 : 1);
   assert.equal((await health(200, "ok")).up, 1);
   if (process.env.TEST_INTERVAL === "30") return;
@@ -98,6 +127,7 @@ test("Monitor lifecycle and public health", async (t) => {
   const [m] = await (await request(path)).json();
   assert.equal(m.status, 503);
   assert.ok(m.last_down_at);
+  assert.equal((await feed())[0].status, "down");
   const [outage] = await history();
   assert.equal(outage.detected_at, m.checked_at);
   assert.equal(outage.failure_status, 503);
@@ -108,6 +138,7 @@ test("Monitor lifecycle and public health", async (t) => {
   const one = path + "/" + m.id;
   assert.equal((await request(one, "PATCH", { paused: true })).status, 200);
   await worker.scheduled();
+  assert.equal((await feed())[0].status, "paused");
   assert.equal(hits, 3);
   assert.deepEqual(await history(), [outage]);
   await health(200, "idle");

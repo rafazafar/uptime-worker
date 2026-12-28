@@ -27,6 +27,14 @@ npm run deploy
 npx wrangler secret put API_KEY
 ```
 
+## Public dashboard
+
+Open `/` without a password. The page reads `GET /api/status` every 30 seconds. Each entry contains only `alias`, `status`, `latency_ms` and `checked_at`. Status values are `up`, `down`, `pending`, `stale` and `paused`. Paused monitors remain visible.
+
+Use **Rename** in `/admin` to change a public alias. Choose a name that contains no private information. A blank alias restores the default name, such as **Site 1**. The management API accepts an optional `alias` on POST or PATCH, for example `{"alias":"Storefront"}`. Use up to 48 characters. Domain names and URLs are invalid.
+
+Apply all D1 migrations before deploying this version. The dashboard does not need an API key.
+
 ## Public health check
 
 `GET /health` reads D1. It does not contact the sites or disclose their URLs.
