@@ -36,6 +36,26 @@ test("Monitor lifecycle and public health", async (t) => {
   t.after(() => mf.dispose());
   const db = await mf.getD1Database("DB");
   await db.prepare(readFileSync("migrations/0001_monitors.sql", "utf8")).run();
+  await db
+    .prepare(
+      "INSERT INTO monitors(id,url,up,checked_at,status) VALUES(-1,'https://seed.example/',0,100,502)",
+    )
+    .run();
+  const migration = readFileSync("migrations/0002_outages.sql", "utf8");
+  for (const statement of migration.trim().split(/\n\n/)) {
+    await db.prepare(statement).run();
+  }
+  const history = async () =>
+    (await db.prepare("SELECT * FROM outages ORDER BY id").all()).results;
+  const [seed] = await history();
+  assert.equal(seed.already_down, 1);
+  assert.equal(seed.detected_at, 100);
+  await db
+    .prepare("UPDATE monitors SET up=1, checked_at=200 WHERE id=-1")
+    .run();
+  assert.equal((await history())[0].recovered_at, 200);
+  await db.prepare("DELETE FROM monitors WHERE id=-1").run();
+  assert.deepEqual(await history(), []);
   const worker = await mf.getWorker();
   const request = (path, method = "GET", body, key = "test-only") =>
     mf.dispatchFetch("http://localhost" + path, {
@@ -78,14 +98,35 @@ test("Monitor lifecycle and public health", async (t) => {
   const [m] = await (await request(path)).json();
   assert.equal(m.status, 503);
   assert.ok(m.last_down_at);
+  const [outage] = await history();
+  assert.equal(outage.detected_at, m.checked_at);
+  assert.equal(outage.failure_status, 503);
+  assert.equal(outage.recovered_at, null);
+  status = 502;
+  await worker.scheduled();
+  assert.deepEqual(await history(), [outage]);
   const one = path + "/" + m.id;
   assert.equal((await request(one, "PATCH", { paused: true })).status, 200);
   await worker.scheduled();
-  assert.equal(hits, 2);
+  assert.equal(hits, 3);
+  assert.deepEqual(await history(), [outage]);
   await health(200, "idle");
   await request(one, "PATCH", { paused: false });
+  status = 200;
+  await worker.scheduled();
+  const [closed] = await history();
+  assert.ok(closed.recovered_at >= outage.detected_at);
+  await worker.scheduled();
+  assert.deepEqual(await history(), [closed]);
+  status = 500;
+  await worker.scheduled();
+  assert.equal((await history()).length, 2);
   await db.prepare("UPDATE monitors SET checked_at=1").run();
   assert.equal((await health(503, "degraded")).stale, 1);
   assert.equal((await request(one, "DELETE")).status, 200);
-  await health(200, "idle");
+  assert.deepEqual(await history(), []);
+  assert.equal((await request(path, "POST", site)).status, 201);
+  await worker.scheduled();
+  assert.equal((await history())[0].failure_status, 500);
+  assert.equal((await history())[0].already_down, 0);
 });

@@ -1,6 +1,6 @@
 # Uptime Worker
 
-Check up to 20 sites every 30 seconds with one Cloudflare Worker and one D1 database. The Worker keeps the latest result for each site and the time of its most recent failed check. It has no runtime dependencies.
+Check up to 20 sites every 30 seconds with one Cloudflare Worker and one D1 database. The Worker keeps the latest result for each site and one record per outage. It has no runtime dependencies.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/rafazafar/uptime-worker)
 
@@ -74,6 +74,24 @@ const { results } = await env.DB.prepare(
 ```
 
 D1 stores flags as 0 or 1. The API returns booleans. Before the first check, `up` is null. Timestamps use Unix milliseconds. A timeout or network failure sets `up` to false and `status` to null.
+
+## Outage history
+
+D1 opens one record on the first failed check, including a failure on the first poll. The first successful check closes that record. Repeated failures and repeated successes only update the current monitor. The triggers run in the same transaction as the status change.
+
+To upgrade an existing installation, apply the migrations to its D1 database with `npx wrangler d1 migrations apply DB --remote`. Use the configuration for that installation. The Worker code needs no change.
+
+Read history from a trusted D1 binding with this query. Bind the monitor ID to the placeholder.
+
+```sql
+SELECT detected_at, failure_status, recovered_at, already_down
+FROM outages WHERE monitor_id = ?
+ORDER BY detected_at DESC LIMIT 50;
+```
+
+Times are Unix milliseconds. A null recovery time means no successful check has followed the failure. A null failure status means no HTTP response. If a site was down at migration, `already_down = 1` and `detected_at` holds the last available failed check. Earlier history is unavailable.
+
+These times describe observations. A pause or a missed check can delay detection of recovery. Pausing keeps the record open. Deleting a monitor deletes its history.
 
 ## Check behavior
 
