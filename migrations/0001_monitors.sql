@@ -1,0 +1,11 @@
+CREATE TABLE monitors (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  url TEXT UNIQUE NOT NULL,
+  paused INTEGER NOT NULL DEFAULT 0,
+  up INTEGER,
+  status INTEGER,
+  latency_ms INTEGER,
+  checked_at INTEGER,
+  last_down_at INTEGER,
+  revision INTEGER NOT NULL DEFAULT 0
+);

@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "uptime-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  "triggers": { "crons": ["* * * * *"] },
+  "vars": { "POLL_SECONDS": "30" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "uptime-worker",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+    },
+  ],
+}
